@@ -30,10 +30,19 @@ try {
       await tx`insert into public._migracoes(nome) values (${f})`;
     });
   }
-  const admin = process.env.ADMIN_EMAIL?.trim().toLowerCase();
-  if (admin) {
-    await sql`insert into public.convites(email, papel) values (${admin}, 'admin') on conflict (email) do nothing`;
-    console.log("[migrate] convite do administrador garantido");
+  // ADMIN_EMAILS: lista separada por vírgula. Todos entram no mesmo escritório, como administradores.
+  const emails = (process.env.ADMIN_EMAILS || process.env.ADMIN_EMAIL || "")
+    .split(/[,;\s]+/)
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  if (emails.length) {
+    let [esc] = await sql`select id from public.escritorios order by criado_em limit 1`;
+    if (!esc) [esc] = await sql`insert into public.escritorios(nome) values ('FR PERÍCIAS') returning id`;
+    for (const email of emails) {
+      await sql`insert into public.convites(email, papel, escritorio_id) values (${email}, 'admin', ${esc.id})
+                on conflict (email) do update set escritorio_id = coalesce(public.convites.escritorio_id, excluded.escritorio_id)`;
+    }
+    console.log(`[migrate] ${emails.length} e-mail(s) autorizado(s)`);
   }
   console.log("[migrate] ok");
 } catch (e) {

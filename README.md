@@ -43,7 +43,7 @@ Todas as tabelas têm RLS: cada usuário só enxerga dados do próprio escritór
 
 ### Segurança
 
-- Cadastro fechado: só é possível criar conta com um e-mail presente em `convites`. O primeiro convite vem da variável `ADMIN_EMAIL`.
+- Cadastro fechado: só é possível criar conta com um e-mail presente em `convites`. Os convites vêm da variável `ADMIN_EMAILS`.
 - Senhas com no mínimo 10 caracteres; sessão em cookies HttpOnly renovada pelo `proxy.ts`.
 - Arquivos em bucket privado, abertos por links assinados de 5 minutos.
 - A chave de serviço do Supabase só é usada no servidor, no primeiro acesso.
@@ -66,7 +66,7 @@ O sistema **não calcula prazos processuais**. A data de vencimento é a informa
 | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Integração Supabase da Vercel |
 | `SUPABASE_SERVICE_ROLE_KEY` | Integração Supabase da Vercel |
 | `POSTGRES_URL`, `POSTGRES_URL_NON_POOLING` | Integração Supabase da Vercel |
-| `ADMIN_EMAIL` | E-mail autorizado a criar a primeira conta |
+| `ADMIN_EMAILS` | E-mails autorizados a criar conta (separados por vírgula), todos no mesmo escritório |
 | `CRON_SECRET` | Segredo aleatório que protege a rotina diária |
 | `DATAJUD_API_KEY` | Opcional |
 
