@@ -5,17 +5,18 @@ import path from "node:path";
 import postgres from "postgres";
 
 const url =
+  process.env.DATABASE_URL_UNPOOLED ||
   process.env.POSTGRES_URL_NON_POOLING ||
-  process.env.POSTGRES_URL ||
-  process.env.DATABASE_URL;
+  process.env.DATABASE_URL ||
+  process.env.POSTGRES_URL;
 
 if (!url) {
-  console.warn("[migrate] Nenhuma variável POSTGRES_URL encontrada — migrações não aplicadas.");
+  console.warn("[migrate] Nenhuma variável DATABASE_URL encontrada — migrações não aplicadas.");
   process.exit(0);
 }
 
 const sql = postgres(url, { prepare: false, max: 1, ssl: process.env.PGSSLMODE === "disable" ? false : "require", onnotice: () => {} });
-const dir = path.join(process.cwd(), "supabase", "migrations");
+const dir = path.join(process.cwd(), "db", "migrations");
 
 try {
   await sql`create table if not exists public._migracoes (nome text primary key, aplicada_em timestamptz not null default now())`;

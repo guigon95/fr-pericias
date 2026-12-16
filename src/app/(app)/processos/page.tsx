@@ -3,12 +3,18 @@ import { Plus, RefreshCw } from "lucide-react";
 import { Aviso, Badge, PageHeader, Vazio } from "@/components/ui";
 import { SITUACOES_PROCESSO, TIPOS_PERICIA, rotulo } from "@/lib/constants";
 import { data, numeroCNJ } from "@/lib/format";
-import { requireUser } from "@/lib/supabase/server";
+import { requireUser } from "@/lib/auth";
+import { db } from "@/lib/db";
 import { atualizarPeloDatajud } from "../actions";
 
 export const metadata = { title: "Processos" };
 
 type SP = Record<string, string | undefined>;
+type Linha = {
+  id: string; numero: string; tribunal: string; comarca: string | null; vara: string | null; autor: string | null; reu: string | null;
+  objeto: string | null; situacao: string; tipo_pericia: string | null; data_nomeacao: string | null; ultima_movimentacao: string | null;
+  ultima_movimentacao_em: string | null; proxima_providencia: string | null; datajud_consultado_em: string | null;
+};
 
 const ORDENS: Record<string, { col: string; asc: boolean; l: string }> = {
   recentes: { col: "criado_em", asc: false, l: "Cadastro mais recente" },
@@ -20,33 +26,33 @@ const ORDENS: Record<string, { col: string; asc: boolean; l: string }> = {
 
 export default async function Processos({ searchParams }: { searchParams: Promise<SP> }) {
   const sp = await searchParams;
-  const { supabase } = await requireUser();
+  const ses = await requireUser();
   const ordem = ORDENS[sp.ordem ?? "recentes"] ?? ORDENS.recentes;
-
-  let q = supabase
-    .from("processos")
-    .select("id, numero, tribunal, comarca, vara, autor, reu, objeto, situacao, tipo_pericia, data_nomeacao, ultima_movimentacao, ultima_movimentacao_em, proxima_providencia, datajud_consultado_em")
-    .order(ordem.col, { ascending: ordem.asc, nullsFirst: false });
-  if (sp.tribunal) q = q.eq("tribunal", sp.tribunal);
-  if (sp.situacao) q = q.eq("situacao", sp.situacao);
-  else if (!sp.todos) q = q.neq("situacao", "encerrado");
-  if (sp.tipo) q = q.eq("tipo_pericia", sp.tipo);
-  if (sp.de) q = q.gte("data_nomeacao", sp.de);
-  if (sp.ate) q = q.lte("data_nomeacao", sp.ate);
-  if (sp.q) {
-    const t = sp.q.replace(/[(),*%]/g, " ").trim();
-    const dig = t.replace(/\D/g, "");
-    const cond = ["numero", "comarca", "vara", "autor", "reu", "advogado_autor", "advogado_reu", "objeto", "equipamento"].map((c) => `${c}.ilike.*${t}*`);
-    if (dig.length >= 4) cond.push(`numero.ilike.*${dig}*`);
-    q = q.or(cond.join(","));
-  }
-  const [{ data: processos }, { data: tribunais }] = await Promise.all([q, supabase.from("tribunais").select("sigla").order("sigla")]);
+  const sql = db();
+  const busca = sp.q ? sp.q.replace(/[%_\\]/g, " ").trim() : "";
+  const dig = busca.replace(/\D/g, "");
+  const like = `%${busca}%`;
+  const processos = await sql<Linha[]>`
+    select id, numero, tribunal, comarca, vara, autor, reu, objeto, situacao, tipo_pericia, data_nomeacao,
+           ultima_movimentacao, ultima_movimentacao_em, proxima_providencia, datajud_consultado_em
+    from public.processos
+    where escritorio_id = ${ses.escritorioId}
+      ${sp.tribunal ? sql`and tribunal = ${sp.tribunal}` : sql``}
+      ${sp.situacao ? sql`and situacao = ${sp.situacao}` : sp.todos ? sql`` : sql`and situacao <> 'encerrado'`}
+      ${sp.tipo ? sql`and tipo_pericia = ${sp.tipo}` : sql``}
+      ${sp.de ? sql`and data_nomeacao >= ${sp.de}` : sql``}
+      ${sp.ate ? sql`and data_nomeacao <= ${sp.ate}` : sql``}
+      ${busca ? sql`and (numero ilike ${like} or comarca ilike ${like} or vara ilike ${like} or autor ilike ${like} or reu ilike ${like}
+                    or advogado_autor ilike ${like} or advogado_reu ilike ${like} or objeto ilike ${like} or equipamento ilike ${like}
+                    ${dig.length >= 4 ? sql`or regexp_replace(numero, '[^0-9]', '', 'g') like ${"%" + dig + "%"}` : sql``})` : sql``}
+    order by ${sql(ordem.col)} ${ordem.asc ? sql`asc` : sql`desc`} nulls last`;
+  const tribunais = await sql<{ sigla: string }[]>`select sigla from public.tribunais order by sigla`;
 
   return (
     <>
       <PageHeader
         titulo="Processos"
-        sub={`${processos?.length ?? 0} processo(s)`}
+        sub={`${processos.length} processo(s)`}
         acoes={
           <>
             <form action={atualizarPeloDatajud}>
@@ -67,7 +73,7 @@ export default async function Processos({ searchParams }: { searchParams: Promis
         <input name="q" defaultValue={sp.q} placeholder="Número, parte, advogado, comarca…" className="input col-span-2" />
         <select name="tribunal" defaultValue={sp.tribunal ?? ""} className="input">
           <option value="">Tribunal</option>
-          {tribunais?.map((t) => (
+          {tribunais.map((t) => (
             <option key={t.sigla}>{t.sigla}</option>
           ))}
         </select>
@@ -110,8 +116,8 @@ export default async function Processos({ searchParams }: { searchParams: Promis
       </form>
 
       <div className="space-y-2">
-        {!processos?.length && <div className="card"><Vazio>Nenhum processo encontrado.</Vazio></div>}
-        {processos?.map((p) => {
+        {!processos.length && <div className="card"><Vazio>Nenhum processo encontrado.</Vazio></div>}
+        {processos.map((p) => {
           const s = SITUACOES_PROCESSO.find((x) => x.v === p.situacao);
           return (
             <Link key={p.id} href={`/processos/${p.id}`} className="card block p-4 transition hover:border-navy-200 hover:shadow">

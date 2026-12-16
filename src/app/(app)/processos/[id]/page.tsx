@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Pencil, RefreshCw } from "lucide-react";
@@ -17,7 +18,8 @@ import { UploadDocumento } from "@/components/UploadDocumento";
 import { Aviso, Badge, Campo, Card, Info, Select } from "@/components/ui";
 import { SITUACOES_PROCESSO, TIPOS_MOVIMENTACAO, TIPOS_PERICIA, rotulo } from "@/lib/constants";
 import { data, dataHora, hojeISO, numeroCNJ } from "@/lib/format";
-import { requireUser, supabaseAnonKey, supabaseUrl } from "@/lib/supabase/server";
+import { requireUser } from "@/lib/auth";
+import { db } from "@/lib/db";
 import { adicionarMovimentacao, atualizarPeloDatajud, excluirProcesso } from "../../actions";
 
 const ABAS = [
@@ -32,22 +34,25 @@ export default async function Processo({ params, searchParams }: { params: Promi
   const { id } = await params;
   const sp = await searchParams;
   const aba = sp.aba ?? "resumo";
-  const { supabase } = await requireUser();
-
-  const [{ data: p }, { data: provs }, { data: hons }, { data: docs }, { data: movs }] = await Promise.all([
-    supabase.from("processos").select("*").eq("id", id).maybeSingle(),
-    supabase.from("providencias").select("*").eq("processo_id", id).order("situacao").order("data_vencimento", { ascending: true, nullsFirst: false }),
-    supabase.from("honorarios").select("*").eq("processo_id", id).order("criado_em"),
-    supabase.from("documentos").select("*").eq("processo_id", id).order("criado_em", { ascending: false }),
-    supabase.from("movimentacoes").select("id, data, tipo, descricao, origem, observacao").eq("processo_id", id).order("data", { ascending: false }).limit(300),
+  const ses = await requireUser();
+  const sql = db();
+  const E = ses.escritorioId;
+  const [[p], provs, hons, docs, movs] = await Promise.all([
+    sql<Record<string, any>[]>`select * from public.processos where id = ${id} and escritorio_id = ${E}`,
+    sql<Providencia[]>`select * from public.providencias where processo_id = ${id} and escritorio_id = ${E}
+                       order by situacao desc, data_vencimento asc nulls last`,
+    sql<Honorario[]>`select * from public.honorarios where processo_id = ${id} and escritorio_id = ${E} order by criado_em`,
+    sql<Documento[]>`select * from public.documentos where processo_id = ${id} and escritorio_id = ${E} order by criado_em desc`,
+    sql<Movimentacao[]>`select id, data, tipo, descricao, origem, observacao from public.movimentacoes
+                        where processo_id = ${id} and escritorio_id = ${E} order by data desc limit 300`,
   ]);
   if (!p) notFound();
   const s = SITUACOES_PROCESSO.find((x) => x.v === p.situacao);
-  const pendentes = (provs ?? []).filter((x) => x.situacao === "pendente").length;
+  const pendentes = provs.filter((x) => x.situacao === "pendente").length;
   const voltar = (a: string) => `/processos/${id}?aba=${a}`;
 
   const grupos = new Map<string, { grupo_id: string; nome: string; versao: number }>();
-  for (const d of (docs ?? []) as Documento[]) {
+  for (const d of docs) {
     const g = grupos.get(d.grupo_id);
     if (!g || d.versao > g.versao) grupos.set(d.grupo_id, { grupo_id: d.grupo_id, nome: d.nome, versao: d.versao });
   }
@@ -175,7 +180,7 @@ export default async function Processo({ params, searchParams }: { params: Promi
             <FormProvidencia processoId={p.id} voltar={voltar("prazos")} />
           </Card>
           <Card titulo="Providências">
-            <ListaProvidencias itens={(provs ?? []) as Providencia[]} />
+            <ListaProvidencias itens={provs} />
           </Card>
         </div>
       )}
@@ -184,8 +189,8 @@ export default async function Processo({ params, searchParams }: { params: Promi
         <div className="space-y-4">
           <Card titulo="Lançamentos">
             <div className="space-y-2">
-              {(hons ?? []).length === 0 && <p className="text-sm text-slate-400">Nenhum lançamento ainda.</p>}
-              {((hons ?? []) as Honorario[]).map((h) => (
+              {hons.length === 0 && <p className="text-sm text-slate-400">Nenhum lançamento ainda.</p>}
+              {hons.map((h) => (
                 <CartaoHonorario key={h.id} h={h} voltar={voltar("honorarios")} />
               ))}
             </div>
@@ -199,10 +204,10 @@ export default async function Processo({ params, searchParams }: { params: Promi
       {aba === "documentos" && (
         <div className="space-y-4">
           <Card titulo="Enviar documento">
-            <UploadDocumento url={supabaseUrl()} chave={supabaseAnonKey()} escritorioId={p.escritorio_id} processoId={p.id} grupos={[...grupos.values()]} />
+            <UploadDocumento escritorioId={p.escritorio_id} processoId={p.id} grupos={[...grupos.values()]} />
           </Card>
-          <Card titulo={`Documentos (${docs?.length ?? 0})`}>
-            <ListaDocumentos docs={(docs ?? []) as Documento[]} />
+          <Card titulo={`Documentos (${docs.length})`}>
+            <ListaDocumentos docs={docs} />
           </Card>
         </div>
       )}
@@ -227,7 +232,7 @@ export default async function Processo({ params, searchParams }: { params: Promi
               <Campo label="Documento relacionado">
                 <select name="documento_id" className="input" defaultValue="">
                   <option value="">—</option>
-                  {((docs ?? []) as Documento[]).map((d) => (
+                  {docs.map((d) => (
                     <option key={d.id} value={d.id}>{d.nome}</option>
                   ))}
                 </select>
@@ -244,7 +249,7 @@ export default async function Processo({ params, searchParams }: { params: Promi
             titulo="Linha do tempo"
             acoes={<span className="text-xs text-slate-400">Datajud: {p.datajud_consultado_em ? `consultado em ${dataHora(p.datajud_consultado_em)}` : "nunca consultado"}</span>}
           >
-            <LinhaDoTempo movs={(movs ?? []) as Movimentacao[]} />
+            <LinhaDoTempo movs={movs} />
           </Card>
         </div>
       )}

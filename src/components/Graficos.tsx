@@ -27,7 +27,7 @@ export function GraficoBarras({ dados, chave = "valor", horizontal = false, moed
           </>
         )}
         <Tooltip cursor={{ fill: "#f1f5f9" }} formatter={(v) => (moeda ? brl(Number(v)) : String(v))} />
-        <Bar dataKey={chave} name={moeda ? "Valor" : "Processos"} fill={AZUL} radius={horizontal ? [0, 4, 4, 0] : [4, 4, 0, 0]} maxBarSize={36} />
+        <Bar isAnimationActive={false} dataKey={chave} name={moeda ? "Valor" : "Processos"} fill={AZUL} radius={horizontal ? [0, 4, 4, 0] : [4, 4, 0, 0]} maxBarSize={36} />
       </BarChart>
     </ResponsiveContainer>
   );
@@ -43,8 +43,8 @@ export function GraficoHonorarios({ dados }: { dados: { nome: string; recebido: 
         <YAxis tick={{ fontSize: 11, fill: "#64748b" }} axisLine={false} tickLine={false} width={72} tickFormatter={brl} />
         <Tooltip cursor={{ fill: "#f1f5f9" }} formatter={(v) => brl(Number(v))} />
         <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
-        <Bar dataKey="recebido" name="Recebido" stackId="a" fill={VERDE} maxBarSize={36} />
-        <Bar dataKey="aReceber" name="A receber" stackId="a" fill={AZUL_CLARO} radius={[4, 4, 0, 0]} maxBarSize={36} />
+        <Bar isAnimationActive={false} dataKey="recebido" name="Recebido" stackId="a" fill={VERDE} maxBarSize={36} />
+        <Bar isAnimationActive={false} dataKey="aReceber" name="A receber" stackId="a" fill={AZUL_CLARO} radius={[4, 4, 0, 0]} maxBarSize={36} />
       </BarChart>
     </ResponsiveContainer>
   );

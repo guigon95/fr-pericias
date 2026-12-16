@@ -74,16 +74,24 @@ function ajuizamento(v?: string) {
 export async function consultarDatajud(alias: string, numeros: string[]): Promise<Map<string, ProcessoDatajud>> {
   const chave = process.env.DATAJUD_API_KEY || CHAVE_PADRAO;
   const lista = [...new Set(numeros.map(digitos))];
-  const resp = await fetch(`${BASE}/${alias}/_search`, {
-    method: "POST",
-    headers: { Authorization: `APIKey ${chave}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ size: Math.max(10, lista.length * 4), query: { terms: { numeroProcesso: lista } } }),
-    signal: AbortSignal.timeout(55_000),
-    cache: "no-store",
-  });
-  if (!resp.ok) {
-    const txt = await resp.text().catch(() => "");
-    throw new Error(`Datajud respondeu ${resp.status}${resp.status === 401 ? " (chave pública inválida ou alterada)" : ""}: ${txt.slice(0, 160)}`);
+  let resp: Response | null = null;
+  // O Datajud às vezes recusa por sobrecarga (429/5xx): tenta de novo com espera crescente.
+  for (let tentativa = 0; tentativa < 3; tentativa++) {
+    if (tentativa) await new Promise((r) => setTimeout(r, 2000 * tentativa));
+    resp = await fetch(`${BASE}/${alias}/_search`, {
+      method: "POST",
+      headers: { Authorization: `APIKey ${chave}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ size: Math.max(10, lista.length * 4), query: { terms: { numeroProcesso: lista } } }),
+      signal: AbortSignal.timeout(40_000),
+      cache: "no-store",
+    });
+    if (resp.ok || (resp.status !== 429 && resp.status < 500)) break;
+  }
+  if (!resp || !resp.ok) {
+    const st = resp?.status ?? 0;
+    if (st === 401) throw new Error("Datajud recusou a chave pública (401). O CNJ pode ter trocado a chave; atualize DATAJUD_API_KEY.");
+    if (st === 429 || st >= 500) throw new Error(`Datajud sobrecarregado no momento (${st}). Tente de novo em alguns minutos.`);
+    throw new Error(`Datajud respondeu ${st}.`);
   }
   const json = (await resp.json()) as { hits?: { hits?: Hit[] } };
   const out = new Map<string, ProcessoDatajud>();

@@ -5,7 +5,8 @@ import { GraficoBarras, GraficoHonorarios } from "@/components/Graficos";
 import { Aviso, Card } from "@/components/ui";
 import { DIAS_ALERTA, DIAS_PARADO, SITUACOES_PROCESSO } from "@/lib/constants";
 import { diasAte, hojeISO, moeda, numeroCNJ, somarDias } from "@/lib/format";
-import { requireUser } from "@/lib/supabase/server";
+import { requireUser } from "@/lib/auth";
+import { db } from "@/lib/db";
 
 export const metadata = { title: "Início" };
 
@@ -13,23 +14,28 @@ type Proc = { id: string; numero: string; tribunal: string; comarca: string | nu
 
 export default async function Dashboard({ searchParams }: { searchParams: Promise<{ ok?: string }> }) {
   const sp = await searchParams;
-  const { supabase } = await requireUser();
+  const ses = await requireUser();
   const hoje = hojeISO();
-
-  const [{ data: procs }, { data: provs }, { data: hons }, { data: movs }] = await Promise.all([
-    supabase.from("processos").select("id, numero, tribunal, comarca, situacao, ultima_movimentacao_em, criado_em"),
-    supabase.from("providencias").select("*, processos(numero, tribunal, comarca)").eq("situacao", "pendente").order("data_vencimento", { ascending: true, nullsFirst: false }),
-    supabase.from("honorarios").select("*, processos(numero, tribunal)"),
-    supabase.from("movimentacoes").select("processo_id, data").neq("origem", "sistema").order("data", { ascending: false }).limit(5000),
+  const sql = db();
+  const E = ses.escritorioId;
+  const [P, PV, H, movs] = await Promise.all([
+    sql<Proc[]>`select id, numero, tribunal, comarca, situacao, ultima_movimentacao_em, criado_em from public.processos where escritorio_id = ${E}`,
+    sql<Providencia[]>`
+      select v.*, json_build_object('numero', p.numero, 'tribunal', p.tribunal, 'comarca', p.comarca) as processos
+      from public.providencias v join public.processos p on p.id = v.processo_id
+      where v.escritorio_id = ${E} and v.situacao = 'pendente' order by v.data_vencimento asc nulls last`,
+    sql<Honorario[]>`
+      select h.*, json_build_object('numero', p.numero, 'tribunal', p.tribunal) as processos
+      from public.honorarios h join public.processos p on p.id = h.processo_id where h.escritorio_id = ${E}`,
+    sql<{ processo_id: string; data: string }[]>`
+      select processo_id, max(data) as data from public.movimentacoes
+      where escritorio_id = ${E} and origem <> 'sistema' group by processo_id`,
   ]);
-  const P = (procs ?? []) as Proc[];
-  const PV = (provs ?? []) as Providencia[];
-  const H = (hons ?? []) as Honorario[];
   const ativos = P.filter((p) => p.situacao !== "encerrado");
 
   // última atividade por processo
   const ultima = new Map<string, string>();
-  for (const m of movs ?? []) if (!ultima.has(m.processo_id)) ultima.set(m.processo_id, m.data.slice(0, 10));
+  for (const m of movs) ultima.set(m.processo_id, m.data.slice(0, 10));
   const parados = ativos.filter((p) => {
     const ref = [ultima.get(p.id), p.ultima_movimentacao_em, p.criado_em.slice(0, 10)].filter(Boolean).sort().at(-1)!;
     const d = diasAte(ref);

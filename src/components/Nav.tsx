@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CalendarClock, FileText, FolderKanban, LayoutDashboard, LogOut, Wallet } from "lucide-react";
+import { CalendarClock, FileText, FolderKanban, LayoutDashboard, LogOut, Users, Wallet } from "lucide-react";
 
 const ITENS = [
   { href: "/", l: "Início", icon: LayoutDashboard },
@@ -40,6 +40,9 @@ export function Sidebar({ nome, sair }: { nome: string; sair: () => Promise<void
         ))}
       </nav>
       <div className="border-t border-navy-800 px-5 py-4 text-xs">
+        <Link href="/equipe" className={`mb-2 flex items-center gap-2 ${path.startsWith("/equipe") ? "text-white" : "text-navy-200 hover:text-white"}`}>
+          <Users size={14} /> Equipe e senha
+        </Link>
         <div className="truncate text-navy-200">{nome}</div>
         <form action={sair}>
           <button className="mt-2 flex items-center gap-2 text-navy-200 hover:text-white">

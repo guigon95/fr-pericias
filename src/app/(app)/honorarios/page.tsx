@@ -3,22 +3,26 @@ import { CartaoHonorario, FormHonorario, aReceber, type Honorario } from "@/comp
 import { Aviso, Card, PageHeader } from "@/components/ui";
 import { SITUACOES_HONORARIOS } from "@/lib/constants";
 import { moeda } from "@/lib/format";
-import { requireUser } from "@/lib/supabase/server";
+import { requireUser } from "@/lib/auth";
+import { db } from "@/lib/db";
 
 export const metadata = { title: "Honorários" };
 
 export default async function Honorarios({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
-  const { supabase } = await requireUser();
-  let q = supabase.from("honorarios").select("*, processos(numero, tribunal)").order("atualizado_em", { ascending: false });
-  if (sp.situacao) q = q.eq("situacao", sp.situacao);
-  if (sp.tribunal) q = q.eq("processos.tribunal", sp.tribunal);
-  const [{ data }, { data: processos }, { data: tribunais }] = await Promise.all([
-    q,
-    supabase.from("processos").select("id, numero").order("numero"),
-    supabase.from("tribunais").select("sigla").order("sigla"),
+  const ses = await requireUser();
+  const sql = db();
+  const [hons, processos, tribunais] = await Promise.all([
+    sql<Honorario[]>`
+      select h.*, json_build_object('numero', p.numero, 'tribunal', p.tribunal) as processos
+      from public.honorarios h join public.processos p on p.id = h.processo_id
+      where h.escritorio_id = ${ses.escritorioId}
+        ${sp.situacao ? sql`and h.situacao = ${sp.situacao}` : sql``}
+        ${sp.tribunal ? sql`and p.tribunal = ${sp.tribunal}` : sql``}
+      order by h.atualizado_em desc`,
+    sql<{ id: string; numero: string }[]>`select id, numero from public.processos where escritorio_id = ${ses.escritorioId} order by numero`,
+    sql<{ sigla: string }[]>`select sigla from public.tribunais order by sigla`,
   ]);
-  const hons = ((data ?? []) as Honorario[]).filter((h) => !sp.tribunal || h.processos);
   const soma = (k: keyof Honorario) => hons.reduce((a, h) => a + Number(h[k] ?? 0), 0);
   const totais = [
     { l: "Propostos", v: soma("valor_proposto") },
@@ -50,7 +54,7 @@ export default async function Honorarios({ searchParams }: { searchParams: Promi
         </select>
         <select name="tribunal" defaultValue={sp.tribunal ?? ""} className="input max-w-[10rem]">
           <option value="">Tribunal</option>
-          {tribunais?.map((t) => (
+          {tribunais.map((t) => (
             <option key={t.sigla}>{t.sigla}</option>
           ))}
         </select>
@@ -67,7 +71,7 @@ export default async function Honorarios({ searchParams }: { searchParams: Promi
           </div>
         </Card>
         <Card titulo="Novo lançamento">
-          <FormHonorario processos={processos ?? []} voltar="/honorarios" />
+          <FormHonorario processos={processos} voltar="/honorarios" />
         </Card>
       </div>
     </>

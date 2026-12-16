@@ -2,18 +2,23 @@ import Link from "next/link";
 import { ListaDocumentos, type Documento } from "@/components/blocos";
 import { Card, PageHeader } from "@/components/ui";
 import { CATEGORIAS_DOC, TIPOS_DOC } from "@/lib/constants";
-import { requireUser } from "@/lib/supabase/server";
+import { requireUser } from "@/lib/auth";
+import { db } from "@/lib/db";
 
 export const metadata = { title: "Documentos" };
 
 export default async function Documentos({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
-  const { supabase } = await requireUser();
-  let q = supabase.from("documentos").select("*, processos(numero, tribunal)").order("criado_em", { ascending: false }).limit(300);
-  if (sp.q) q = q.ilike("nome", `%${sp.q.replace(/[%_]/g, "")}%`);
-  if (sp.categoria) q = q.eq("categoria", sp.categoria);
-  if (sp.tipo) q = q.eq("tipo_documento", sp.tipo);
-  const { data } = await q;
+  const ses = await requireUser();
+  const sql = db();
+  const data = await sql<Documento[]>`
+    select d.*, json_build_object('numero', p.numero, 'tribunal', p.tribunal) as processos
+    from public.documentos d join public.processos p on p.id = d.processo_id
+    where d.escritorio_id = ${ses.escritorioId}
+      ${sp.q ? sql`and d.nome ilike ${"%" + sp.q.replace(/[%_\\]/g, "") + "%"}` : sql``}
+      ${sp.categoria ? sql`and d.categoria = ${sp.categoria}` : sql``}
+      ${sp.tipo ? sql`and d.tipo_documento = ${sp.tipo}` : sql``}
+    order by d.criado_em desc limit 300`;
 
   return (
     <>
@@ -37,8 +42,8 @@ export default async function Documentos({ searchParams }: { searchParams: Promi
           <Link href="/documentos" className="btn-secondary">Limpar</Link>
         </div>
       </form>
-      <Card titulo={`${data?.length ?? 0} documento(s)`}>
-        <ListaDocumentos docs={(data ?? []) as Documento[]} mostrarProcesso />
+      <Card titulo={`${data.length} documento(s)`}>
+        <ListaDocumentos docs={data} mostrarProcesso />
       </Card>
     </>
   );

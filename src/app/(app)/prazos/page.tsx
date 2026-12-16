@@ -3,7 +3,8 @@ import { FormProvidencia, ListaProvidencias, type Providencia } from "@/componen
 import { Aviso, Card, PageHeader } from "@/components/ui";
 import { DIAS_ALERTA } from "@/lib/constants";
 import { hojeISO, somarDias } from "@/lib/format";
-import { requireUser } from "@/lib/supabase/server";
+import { requireUser } from "@/lib/auth";
+import { db } from "@/lib/db";
 
 export const metadata = { title: "Prazos e providências" };
 
@@ -22,22 +23,25 @@ export default async function Prazos({ searchParams }: { searchParams: Promise<R
   const sp = await searchParams;
   const f = sp.f ?? "abertas";
   const hoje = hojeISO();
-  const { supabase } = await requireUser();
-
-  let q = supabase.from("providencias").select("*, processos(numero, tribunal, comarca)");
-  if (f === "concluidas") q = q.eq("situacao", "concluida").order("concluida_em", { ascending: false }).limit(200);
-  else {
-    q = q.eq("situacao", "pendente").order("data_vencimento", { ascending: true, nullsFirst: false });
-    if (f === "hoje") q = q.eq("data_vencimento", hoje);
-    if (f === "vencidas") q = q.lt("data_vencimento", hoje);
-    if (f === "proximas") q = q.gte("data_vencimento", hoje).lte("data_vencimento", somarDias(hoje, DIAS_ALERTA));
-    if (f === "semana") q = q.gte("data_vencimento", hoje).lte("data_vencimento", somarDias(hoje, 7));
-    if (f === "mes") q = q.gte("data_vencimento", hoje).lte("data_vencimento", somarDias(hoje, 30));
-    if (f === "sem_prazo") q = q.is("data_vencimento", null);
-  }
-  const [{ data: itens }, { data: processos }] = await Promise.all([
-    q,
-    supabase.from("processos").select("id, numero").neq("situacao", "encerrado").order("numero"),
+  const ses = await requireUser();
+  const sql = db();
+  const filtro =
+    f === "hoje" ? sql`and v.data_vencimento = ${hoje}`
+    : f === "vencidas" ? sql`and v.data_vencimento < ${hoje}`
+    : f === "proximas" ? sql`and v.data_vencimento between ${hoje} and ${somarDias(hoje, DIAS_ALERTA)}`
+    : f === "semana" ? sql`and v.data_vencimento between ${hoje} and ${somarDias(hoje, 7)}`
+    : f === "mes" ? sql`and v.data_vencimento between ${hoje} and ${somarDias(hoje, 30)}`
+    : f === "sem_prazo" ? sql`and v.data_vencimento is null`
+    : sql``;
+  const [itens, processos] = await Promise.all([
+    sql<Providencia[]>`
+      select v.*, json_build_object('numero', p.numero, 'tribunal', p.tribunal, 'comarca', p.comarca) as processos
+      from public.providencias v join public.processos p on p.id = v.processo_id
+      where v.escritorio_id = ${ses.escritorioId}
+        ${f === "concluidas" ? sql`and v.situacao = 'concluida'` : sql`and v.situacao = 'pendente' ${filtro}`}
+      order by ${f === "concluidas" ? sql`v.concluida_em desc` : sql`v.data_vencimento asc nulls last`}
+      limit 300`,
+    sql<{ id: string; numero: string }[]>`select id, numero from public.processos where escritorio_id = ${ses.escritorioId} and situacao <> 'encerrado' order by numero`,
   ]);
 
   return (
@@ -57,11 +61,11 @@ export default async function Prazos({ searchParams }: { searchParams: Promise<R
         ))}
       </div>
       <div className="space-y-4">
-        <Card titulo={`${itens?.length ?? 0} providência(s)`}>
-          <ListaProvidencias itens={(itens ?? []) as Providencia[]} mostrarProcesso />
+        <Card titulo={`${itens.length} providência(s)`}>
+          <ListaProvidencias itens={itens} mostrarProcesso />
         </Card>
         <Card titulo="Nova providência">
-          <FormProvidencia processos={processos ?? []} voltar={`/prazos?f=${f}`} />
+          <FormProvidencia processos={processos} voltar={`/prazos?f=${f}`} />
         </Card>
       </div>
     </>

@@ -4,7 +4,7 @@
 create extension if not exists pgcrypto;
 
 -- =====================================================================
--- Escritório e membros (preparado para colaboradores no futuro)
+-- Usuários, sessões e escritório (preparado para colaboradores no futuro)
 -- =====================================================================
 create table if not exists public.escritorios (
   id uuid primary key default gen_random_uuid(),
@@ -12,17 +12,25 @@ create table if not exists public.escritorios (
   criado_em timestamptz not null default now()
 );
 
+create table if not exists public.usuarios (
+  id uuid primary key default gen_random_uuid(),
+  email text not null unique,
+  nome text,
+  senha_hash text not null,
+  ativo boolean not null default true,
+  criado_em timestamptz not null default now(),
+  senha_alterada_em timestamptz not null default now()
+);
+
 create table if not exists public.membros (
   escritorio_id uuid not null references public.escritorios(id) on delete cascade,
-  user_id uuid not null references auth.users(id) on delete cascade,
+  user_id uuid not null references public.usuarios(id) on delete cascade,
   papel text not null default 'admin' check (papel in ('admin','colaborador','leitura')),
-  nome text,
-  email text,
   criado_em timestamptz not null default now(),
   primary key (escritorio_id, user_id)
 );
 
--- E-mails autorizados a criar conta. O primeiro vem da variável ADMIN_EMAIL.
+-- E-mails autorizados a criar conta (variável ADMIN_EMAILS ou tela Equipe)
 create table if not exists public.convites (
   email text primary key,
   escritorio_id uuid references public.escritorios(id) on delete cascade,
@@ -31,56 +39,40 @@ create table if not exists public.convites (
   criado_em timestamptz not null default now()
 );
 
-create or replace function public.is_membro(e uuid)
-returns boolean language sql stable security definer set search_path = public as $$
-  select exists (select 1 from public.membros m where m.escritorio_id = e and m.user_id = auth.uid());
+-- Sessões: guardamos só o hash do token do cookie
+create table if not exists public.sessoes (
+  token_hash text primary key,
+  user_id uuid not null references public.usuarios(id) on delete cascade,
+  criado_em timestamptz not null default now(),
+  expira_em timestamptz not null,
+  user_agent text
+);
+create index if not exists sessoes_user_idx on public.sessoes(user_id);
+
+-- Links de redefinição de senha (uso único)
+create table if not exists public.tokens_senha (
+  token_hash text primary key,
+  user_id uuid not null references public.usuarios(id) on delete cascade,
+  expira_em timestamptz not null,
+  usado_em timestamptz,
+  criado_por uuid references public.usuarios(id) on delete set null,
+  criado_em timestamptz not null default now()
+);
+
+-- Tentativas de login (bloqueio após erros seguidos)
+create table if not exists public.tentativas_login (
+  id bigserial primary key,
+  email text not null,
+  sucesso boolean not null,
+  em timestamptz not null default now()
+);
+create index if not exists tentativas_email_idx on public.tentativas_login(lower(email), em desc);
+
+-- Usuário da requisição (definido pela aplicação dentro da transação)
+create or replace function public.app_user()
+returns uuid language sql stable as $$
+  select nullif(current_setting('app.user_id', true), '')::uuid
 $$;
-
-create or replace function public.pode_editar(e uuid)
-returns boolean language sql stable security definer set search_path = public as $$
-  select exists (select 1 from public.membros m where m.escritorio_id = e and m.user_id = auth.uid() and m.papel in ('admin','colaborador'));
-$$;
-
-create or replace function public.escritorio_atual()
-returns uuid language sql stable security definer set search_path = public as $$
-  select m.escritorio_id from public.membros m where m.user_id = auth.uid() order by m.criado_em limit 1;
-$$;
-
--- Bloqueia cadastro de quem não foi convidado; confirma o e-mail do convidado
-create or replace function public.antes_novo_usuario()
-returns trigger language plpgsql security definer set search_path = public as $$
-begin
-  if not exists (select 1 from public.convites c where lower(c.email) = lower(new.email) and c.usado_em is null) then
-    raise exception 'Cadastro não autorizado para este e-mail';
-  end if;
-  return new;
-end $$;
-
-create or replace function public.depois_novo_usuario()
-returns trigger language plpgsql security definer set search_path = public as $$
-declare
-  c record;
-  e uuid;
-begin
-  select * into c from public.convites where lower(email) = lower(new.email) and usado_em is null limit 1;
-  e := c.escritorio_id;
-  if e is null then
-    insert into public.escritorios(nome) values ('FR PERÍCIAS') returning id into e;
-  end if;
-  insert into public.membros(escritorio_id, user_id, papel, email, nome)
-  values (e, new.id, coalesce(c.papel,'admin'), new.email, coalesce(new.raw_user_meta_data->>'nome', split_part(new.email,'@',1)))
-  on conflict do nothing;
-  update public.convites set usado_em = now(), escritorio_id = e where lower(email) = lower(new.email);
-  return new;
-end $$;
-
-drop trigger if exists fr_antes_novo_usuario on auth.users;
-create trigger fr_antes_novo_usuario before insert on auth.users
-  for each row execute function public.antes_novo_usuario();
-
-drop trigger if exists fr_depois_novo_usuario on auth.users;
-create trigger fr_depois_novo_usuario after insert on auth.users
-  for each row execute function public.depois_novo_usuario();
 
 -- =====================================================================
 -- Tribunais
@@ -104,7 +96,7 @@ on conflict (sigla) do nothing;
 -- =====================================================================
 create table if not exists public.processos (
   id uuid primary key default gen_random_uuid(),
-  escritorio_id uuid not null default public.escritorio_atual() references public.escritorios(id) on delete cascade,
+  escritorio_id uuid not null references public.escritorios(id) on delete cascade,
   numero text not null,
   tribunal text not null references public.tribunais(sigla),
   comarca text,
@@ -154,7 +146,7 @@ create index if not exists processos_escritorio_idx on public.processos(escritor
 -- =====================================================================
 create table if not exists public.providencias (
   id uuid primary key default gen_random_uuid(),
-  escritorio_id uuid not null default public.escritorio_atual() references public.escritorios(id) on delete cascade,
+  escritorio_id uuid not null references public.escritorios(id) on delete cascade,
   processo_id uuid not null references public.processos(id) on delete cascade,
   tipo text not null default 'outra',
   descricao text not null,
@@ -176,7 +168,7 @@ create index if not exists providencias_venc_idx on public.providencias(escritor
 -- =====================================================================
 create table if not exists public.honorarios (
   id uuid primary key default gen_random_uuid(),
-  escritorio_id uuid not null default public.escritorio_atual() references public.escritorios(id) on delete cascade,
+  escritorio_id uuid not null references public.escritorios(id) on delete cascade,
   processo_id uuid not null references public.processos(id) on delete cascade,
   descricao text default 'Honorários periciais',
   valor_proposto numeric(14,2),
@@ -203,7 +195,7 @@ create index if not exists honorarios_proc_idx on public.honorarios(processo_id)
 -- =====================================================================
 create table if not exists public.documentos (
   id uuid primary key default gen_random_uuid(),
-  escritorio_id uuid not null default public.escritorio_atual() references public.escritorios(id) on delete cascade,
+  escritorio_id uuid not null references public.escritorios(id) on delete cascade,
   processo_id uuid not null references public.processos(id) on delete cascade,
   grupo_id uuid not null default gen_random_uuid(),
   versao int not null default 1,
@@ -214,7 +206,7 @@ create table if not exists public.documentos (
   mime text,
   tamanho bigint,
   observacoes text,
-  enviado_por uuid default auth.uid(),
+  enviado_por uuid default public.app_user(),
   criado_em timestamptz not null default now()
 );
 create index if not exists documentos_proc_idx on public.documentos(processo_id);
@@ -225,7 +217,7 @@ create index if not exists documentos_grupo_idx on public.documentos(grupo_id);
 -- =====================================================================
 create table if not exists public.movimentacoes (
   id uuid primary key default gen_random_uuid(),
-  escritorio_id uuid not null default public.escritorio_atual() references public.escritorios(id) on delete cascade,
+  escritorio_id uuid not null references public.escritorios(id) on delete cascade,
   processo_id uuid not null references public.processos(id) on delete cascade,
   data timestamptz not null default now(),
   tipo text not null default 'outro',
@@ -234,7 +226,7 @@ create table if not exists public.movimentacoes (
   documento_id uuid references public.documentos(id) on delete set null,
   observacao text,
   chave_externa text,
-  criado_por uuid default auth.uid(),
+  criado_por uuid default public.app_user(),
   criado_em timestamptz not null default now()
 );
 create index if not exists movimentacoes_proc_idx on public.movimentacoes(processo_id, data desc);
@@ -251,7 +243,7 @@ create table if not exists public.audit_log (
   acao text not null,
   antes jsonb,
   depois jsonb,
-  user_id uuid default auth.uid(),
+  user_id uuid default public.app_user(),
   em timestamptz not null default now()
 );
 create index if not exists audit_log_idx on public.audit_log(escritorio_id, em desc);
@@ -356,66 +348,3 @@ begin
 end $$;
 drop trigger if exists fr_mov on public.honorarios;
 create trigger fr_mov after insert or update on public.honorarios for each row execute function public.fr_mov_honorario();
-
--- =====================================================================
--- RLS
--- =====================================================================
-alter table public.escritorios enable row level security;
-alter table public.membros enable row level security;
-alter table public.convites enable row level security;
-alter table public.tribunais enable row level security;
-alter table public.processos enable row level security;
-alter table public.providencias enable row level security;
-alter table public.honorarios enable row level security;
-alter table public.documentos enable row level security;
-alter table public.movimentacoes enable row level security;
-alter table public.audit_log enable row level security;
-
-drop policy if exists escritorios_sel on public.escritorios;
-create policy escritorios_sel on public.escritorios for select using (public.is_membro(id));
-drop policy if exists membros_sel on public.membros;
-create policy membros_sel on public.membros for select using (public.is_membro(escritorio_id));
-drop policy if exists tribunais_sel on public.tribunais;
-create policy tribunais_sel on public.tribunais for select to authenticated using (true);
-drop policy if exists audit_sel on public.audit_log;
-create policy audit_sel on public.audit_log for select using (public.is_membro(escritorio_id));
-
-do $$
-declare t text;
-begin
-  foreach t in array array['processos','providencias','honorarios','documentos'] loop
-    execute format('drop policy if exists sel on public.%I', t);
-    execute format('create policy sel on public.%I for select using (public.is_membro(escritorio_id))', t);
-    execute format('drop policy if exists ins on public.%I', t);
-    execute format('create policy ins on public.%I for insert with check (public.pode_editar(escritorio_id))', t);
-    execute format('drop policy if exists upd on public.%I', t);
-    execute format('create policy upd on public.%I for update using (public.pode_editar(escritorio_id)) with check (public.pode_editar(escritorio_id))', t);
-    execute format('drop policy if exists del on public.%I', t);
-    execute format('create policy del on public.%I for delete using (public.pode_editar(escritorio_id))', t);
-  end loop;
-end $$;
-
--- Movimentações: leitura, inclusão e edição; sem exclusão pela aplicação
-drop policy if exists sel on public.movimentacoes;
-create policy sel on public.movimentacoes for select using (public.is_membro(escritorio_id));
-drop policy if exists ins on public.movimentacoes;
-create policy ins on public.movimentacoes for insert with check (public.pode_editar(escritorio_id));
-drop policy if exists upd on public.movimentacoes;
-create policy upd on public.movimentacoes for update using (public.pode_editar(escritorio_id) and origem = 'manual');
-
--- =====================================================================
--- Storage: bucket privado "documentos" – caminho começa pelo id do escritório
--- =====================================================================
-insert into storage.buckets (id, name, public, file_size_limit)
-values ('documentos', 'documentos', false, 52428800)
-on conflict (id) do nothing;
-
-drop policy if exists fr_docs_sel on storage.objects;
-create policy fr_docs_sel on storage.objects for select to authenticated
-  using (bucket_id = 'documentos' and public.is_membro(((storage.foldername(name))[1])::uuid));
-drop policy if exists fr_docs_ins on storage.objects;
-create policy fr_docs_ins on storage.objects for insert to authenticated
-  with check (bucket_id = 'documentos' and public.pode_editar(((storage.foldername(name))[1])::uuid));
-drop policy if exists fr_docs_del on storage.objects;
-create policy fr_docs_del on storage.objects for delete to authenticated
-  using (bucket_id = 'documentos' and public.pode_editar(((storage.foldername(name))[1])::uuid));
